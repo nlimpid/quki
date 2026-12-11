@@ -7,6 +7,7 @@ import {
 import {
   DATABASE_URL_ENV,
   connectTiDb,
+  createHkConnectStore,
   getStockDetail,
   instrumentId,
   listInstrumentIds,
@@ -41,6 +42,7 @@ export interface Env {
 
 function tidbSource(url: string): MarketSource {
   const conn = connectTiDb(url);
+  const funds = createHkConnectStore(conn);
   return {
     mode: "tidb",
     async listInstruments() {
@@ -83,6 +85,18 @@ function tidbSource(url: string): MarketSource {
     },
     getFreshness() {
       return readMarketFreshness(conn);
+    },
+    getHkConnectLines() {
+      return funds.lines();
+    },
+    getHkConnectRelationships() {
+      return funds.relationships();
+    },
+    getHkConnectScales(code) {
+      return funds.scales(code);
+    },
+    getHkConnectDividends(code) {
+      return funds.dividends(code);
     },
   };
 }

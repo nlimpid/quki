@@ -93,3 +93,34 @@ export {
   temperatureUpsertSql,
 } from "./temperatureStore.js";
 export { splitSql } from "./sql.js";
+export {
+  acceptStagingDividend,
+  acceptStagingScale,
+  assertDividendServable,
+  assertScaleServable,
+  assertSeedCatalog,
+  cashPer10Text,
+  createHkConnectCatalogRead,
+  feeText,
+  moneyText,
+  parseHkConnectCatalog,
+  readHkConnectDividends,
+  readHkConnectLines,
+  readHkConnectRelationships,
+  readHkConnectScales,
+  renderHkConnectSeedSql,
+  shareText,
+  turnoverText,
+} from "./hkConnectModel.js";
+export type {
+  HkConnectRead,
+  HkConnectTables,
+  StagingDividendInput,
+  StagingScaleInput,
+} from "./hkConnectModel.js";
+export {
+  createHkConnectStore,
+  mapFundDividendRow,
+  mapFundProductRow,
+  mapFundScaleRow,
+} from "./hkConnectStore.js";
