@@ -15,6 +15,10 @@ import {
   ROTATION_PAIRS,
   type DailyBar,
   type DividendYears,
+  type FundDividendHistory,
+  type FundLinesResponse,
+  type FundRelationshipsResponse,
+  type FundScalesResponse,
   type InstrumentInfo,
   type OverviewTemperature,
   type StockDetailResponse,
@@ -48,6 +52,12 @@ export type MarketSource = {
   lookupStocks?: (codes: string[]) => Promise<{ items: StockListItem[]; isSample: boolean }>;
   /** Listed-quote and index-bar freshness. Omitted only when storage has no crawl tables. */
   getFreshness?: () => Promise<MarketFreshness>;
+  /** 港股通央企红利 product line. Omitted until the fund tables are wired. */
+  getHkConnectLines?: () => Promise<FundLinesResponse>;
+  getHkConnectRelationships?: () => Promise<FundRelationshipsResponse>;
+  /** Null when `code` is set and the product is unknown. */
+  getHkConnectScales?: (code: string | null) => Promise<FundScalesResponse | null>;
+  getHkConnectDividends?: (code: string | null) => Promise<FundDividendHistory | null>;
 };
 
 function freshnessFields(report: MarketFreshness | null) {
@@ -100,6 +110,17 @@ function parseYears(value: string | undefined): DividendYears {
 function parsePage(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+const HK_CONNECT_UNAVAILABLE = "港股通央企红利产品线尚未接入";
+
+function readFundCode(
+  value: string | undefined,
+): { ok: true; code: string | null } | { ok: false } {
+  if (value == null || value.trim() === "") return { ok: true, code: null };
+  const code = value.trim();
+  if (!/^(?:\d{6}|[A-Z0-9]+\.[A-Z]{2,3})$/.test(code) || code.length > 32) return { ok: false };
+  return { ok: true, code };
 }
 
 async function readOverviewTemperature(
@@ -297,6 +318,58 @@ export function createApp(source: MarketSource, auth: AuthRuntime = unavailableA
     const view = buildRotationView(computeRotation(alignCloses(barsA, barsB)), pair);
     if (!view) return c.json({ error: "no_bars" }, 404);
     return c.json(view);
+  });
+
+  app.get("/api/funds/hk-connect-soe/lines", async (c) => {
+    if (!source.getHkConnectLines) {
+      return c.json({ error: "storage_error", message: HK_CONNECT_UNAVAILABLE }, 503);
+    }
+    try {
+      return c.json(await source.getHkConnectLines());
+    } catch (error) {
+      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+    }
+  });
+
+  app.get("/api/funds/hk-connect-soe/relationships", async (c) => {
+    if (!source.getHkConnectRelationships) {
+      return c.json({ error: "storage_error", message: HK_CONNECT_UNAVAILABLE }, 503);
+    }
+    try {
+      return c.json(await source.getHkConnectRelationships());
+    } catch (error) {
+      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+    }
+  });
+
+  app.get("/api/funds/hk-connect-soe/scales", async (c) => {
+    if (!source.getHkConnectScales) {
+      return c.json({ error: "storage_error", message: HK_CONNECT_UNAVAILABLE }, 503);
+    }
+    const parsed = readFundCode(c.req.query("code"));
+    if (!parsed.ok) return c.json({ error: "bad_code", message: "产品代码无法识别" }, 400);
+    try {
+      const body = await source.getHkConnectScales(parsed.code);
+      if (!body) return c.json({ error: "not_found", message: "未找到该产品" }, 404);
+      return c.json(body);
+    } catch (error) {
+      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+    }
+  });
+
+  app.get("/api/funds/hk-connect-soe/dividends", async (c) => {
+    if (!source.getHkConnectDividends) {
+      return c.json({ error: "storage_error", message: HK_CONNECT_UNAVAILABLE }, 503);
+    }
+    const parsed = readFundCode(c.req.query("code"));
+    if (!parsed.ok) return c.json({ error: "bad_code", message: "产品代码无法识别" }, 400);
+    try {
+      const body = await source.getHkConnectDividends(parsed.code);
+      if (!body) return c.json({ error: "not_found", message: "未找到该产品" }, 404);
+      return c.json(body);
+    } catch (error) {
+      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+    }
   });
 
   return app;

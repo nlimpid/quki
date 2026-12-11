@@ -9,6 +9,7 @@ import {
   temperatureLegs,
   temperaturePoints,
 } from "@quki/analytics";
+import { createHkConnectCatalogRead } from "@quki/db";
 import { dedupeBars, dropClonedBaseRows, parseSeedCsv, seedToDaily } from "@quki/ingest";
 import {
   SEEDED_INSTRUMENTS,
@@ -17,6 +18,7 @@ import {
   type TemperatureResponse,
 } from "@quki/types";
 
+import { loadHkConnectCatalog } from "../packages/db/src/hkConnectCatalog.js";
 import { createApp, type MarketSource } from "../workers/site/src/app.js";
 import {
   getFixtureStock,
@@ -26,6 +28,7 @@ import {
 
 const cache = new Map<string, DailyBar[]>();
 const temperatureCache = new Map<string, TemperatureResponse | null>();
+const hkConnect = createHkConnectCatalogRead(loadHkConnectCatalog());
 
 function load(symbol: string): DailyBar[] {
   const cached = cache.get(symbol);
@@ -79,11 +82,23 @@ const source: MarketSource = {
     temperatureCache.set(key, reading);
     return reading;
   },
+  getHkConnectLines() {
+    return hkConnect.lines();
+  },
+  getHkConnectRelationships() {
+    return hkConnect.relationships();
+  },
+  getHkConnectScales(code) {
+    return hkConnect.scales(code);
+  },
+  getHkConnectDividends(code) {
+    return hkConnect.dividends(code);
+  },
 };
 
 // Fixture mode stays logged out. Do not attach TiDB or an IdP here.
 const app = createApp(source);
 const port = Number(process.env.PORT ?? 8787);
 serve({ fetch: app.fetch, port }, () => {
-  console.log(`quki api (fixture seed CSVs) http://127.0.0.1:${port}`);
+  console.log(`quki api (fixture seed CSVs, hk-connect catalog) http://127.0.0.1:${port}`);
 });

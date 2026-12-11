@@ -370,6 +370,12 @@ export type {
   AuthUnavailableReason,
 } from "./auth.js";
 export { DIVIDEND_DISCLAIMER, YIELD_NOTE } from "./dividends.js";
+export {
+  HK_CONNECT_AUM_RULE,
+  HK_CONNECT_DATASET,
+  HK_CONNECT_SINA_TURNOVER_METHOD,
+  HK_CONNECT_WEIGHT_OBSERVATION_NOTE,
+} from "./hkConnectSoe.js";
 export type {
   AshareBoard,
   AshareMarket,
@@ -384,6 +390,28 @@ export type {
   StockMarketFilter,
   StockSort,
 } from "./dividends.js";
+export type {
+  FundDividendAmountStatus,
+  FundDividendEvent,
+  FundDividendHistory,
+  FundIndexRules,
+  FundLine,
+  FundLineIndex,
+  FundLinesResponse,
+  FundObservedWeight,
+  FundProduct,
+  FundProductType,
+  FundRelationKind,
+  FundRelationship,
+  FundRelationshipsResponse,
+  FundScaleMetric,
+  FundScaleNesting,
+  FundScaleSnapshot,
+  FundScaleStatus,
+  FundScalesResponse,
+  FundShareClass,
+  HkConnectCoverage,
+} from "./hkConnectSoe.js";
 
 export type TemperatureHistoryPoint = {
   date: string;
