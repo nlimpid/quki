@@ -413,16 +413,70 @@ function assertProducts(products: StoredProduct[]): Map<string, StoredProduct> {
 }
 
 /**
+ * Cross-row checks inside fund_products. A feeder's target ETF has to exist
+ * and track the same index. This does not read relationships or other tables.
+ */
+function assertProductReferences(products: Map<string, StoredProduct>): void {
+  for (const code of REQUIRED_LINES) {
+    const index = products.get(code);
+    if (!index || index.productType !== "index") throw new Error(`缺少指数 ${code}`);
+  }
+  for (const product of products.values()) {
+    if (product.productType === "index") continue;
+    const tracked = product.tracksIndex ? products.get(product.tracksIndex) : undefined;
+    if (!tracked || tracked.productType !== "index") {
+      throw new Error(`基金跟踪的指数不存在 ${product.code}`);
+    }
+    if (product.productType !== "feeder") continue;
+    const target = product.targetEtf ? products.get(product.targetEtf) : undefined;
+    if (!target || target.productType !== "etf" || target.tracksIndex !== product.tracksIndex) {
+      throw new Error(`联接基金的目标 ETF 不在同一指数线 ${product.code}`);
+    }
+  }
+}
+
+function assertScaleFund(row: StoredScale, products: Map<string, StoredProduct>): StoredProduct {
+  const product = products.get(row.code);
+  if (!product) throw new Error(`规模指向未知产品 ${row.code}`);
+  if (product.productType === "index") throw new Error(`指数没有规模 ${row.code}`);
+  return product;
+}
+
+function assertDividendProduct(
+  event: FundDividendEvent,
+  products: Map<string, StoredProduct>,
+): void {
+  if (!products.has(event.code)) throw new Error(`分红指向未知产品 ${event.code}`);
+}
+
+function assertWeightIndex(weight: StoredWeight, products: Map<string, StoredProduct>): void {
+  const index = products.get(weight.indexCode);
+  if (!index || index.productType !== "index") {
+    throw new Error(`观察权重指向未知指数 ${weight.indexCode}`);
+  }
+}
+
+/**
  * Lines publishes coverage and productsWithoutConfirmedNav, so an invalid
  * scale or dividend row fails this response. The other routes do not.
  */
 function assertLinePayload(tables: HkConnectTables): void {
-  assertProducts(tables.products);
+  const products = assertProducts(tables.products);
+  assertProductReferences(products);
   for (const rule of tables.indexRules) assertRuleServable(rule);
-  for (const weight of tables.observedWeights) assertWeightServable(weight);
+  for (const weight of tables.observedWeights) {
+    assertWeightServable(weight);
+    assertWeightIndex(weight, products);
+  }
   for (const edge of tables.relationships) assertEdgeServable(edge);
-  for (const snapshot of tables.scaleSnapshots) assertScaleServable(snapshot);
-  for (const event of tables.dividendEvents) assertDividendServable(event);
+  for (const snapshot of tables.scaleSnapshots) {
+    assertScaleServable(snapshot);
+    assertScaleFund(snapshot, products);
+  }
+  for (const event of tables.dividendEvents) {
+    assertDividendServable(event);
+    assertDividendProduct(event, products);
+  }
 }
 
 /** Close the product graph. Weight, scale, and dividend rows are not inputs. */
@@ -611,8 +665,7 @@ function compareScale(left: FundScaleSnapshot, right: FundScaleSnapshot): number
 }
 
 function scaleReading(row: StoredScale, products: Map<string, StoredProduct>): FundScaleReading {
-  const product = products.get(row.code);
-  if (!product) throw new Error(`规模指向未知产品 ${row.code}`);
+  const product = assertScaleFund(row, products);
   return {
     ...publicScale(row),
     scaleNesting: product.scaleNesting,
@@ -625,7 +678,11 @@ export function readHkConnectScales(
   code: string | null,
 ): FundScalesResponse | null {
   const products = assertProducts(tables.products);
-  for (const snapshot of tables.scaleSnapshots) assertScaleServable(snapshot);
+  assertProductReferences(products);
+  for (const snapshot of tables.scaleSnapshots) {
+    assertScaleServable(snapshot);
+    assertScaleFund(snapshot, products);
+  }
   if (code != null && !products.has(code)) return null;
   return {
     dataset: HK_CONNECT_DATASET,
@@ -642,7 +699,11 @@ export function readHkConnectDividends(
   code: string | null,
 ): FundDividendHistory | null {
   const products = assertProducts(tables.products);
-  for (const event of tables.dividendEvents) assertDividendServable(event);
+  assertProductReferences(products);
+  for (const event of tables.dividendEvents) {
+    assertDividendServable(event);
+    assertDividendProduct(event, products);
+  }
   if (code != null && !products.has(code)) return null;
   return {
     dataset: HK_CONNECT_DATASET,

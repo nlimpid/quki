@@ -11,9 +11,9 @@ import {
   assertScaleServable,
   assertSeedCatalog,
   cashPer10Text,
-  createHkConnectCatalogRead,
   feeText,
   moneyText,
+  parseHkConnectCatalog,
   readHkConnectDividends,
   readHkConnectLines,
   readHkConnectRelationships,
@@ -360,12 +360,26 @@ describe("hk-connect sql", () => {
 });
 
 describe("hk-connect read path", () => {
-  it("does not freeze the 2026-09-30 snapshot in the catalog loader", () => {
-    const source = readFileSync(resolve("packages/db/src/hkConnectCatalog.ts"), "utf8");
-    expect(source).not.toContain("assertSeedCatalog");
-    const extra = structuredClone(catalog());
-    extra.scaleSnapshots.push({
-      displayOrder: 900,
+  it("loads a later quarter and a disclosed total without the snapshot gate", () => {
+    const raw = JSON.parse(
+      readFileSync(resolve("data/seed/hk-connect-soe/catalog.json"), "utf8"),
+    ) as {
+      dividendEvents: Array<{
+        code: string;
+        recordDate: string;
+        amountStatus: string;
+        cashTotalYuan: string | null;
+      }>;
+      scaleSnapshots: unknown[];
+    };
+    const pending = raw.dividendEvents.find(
+      (row) => row.code === "520900" && row.recordDate === "2026-08-14",
+    );
+    if (!pending) throw new Error("missing 520900 dividend");
+    pending.amountStatus = "exact";
+    pending.cashTotalYuan = "14909367.97";
+    raw.scaleSnapshots.push({
+      displayOrder: 9000,
       code: "513910",
       asOf: "2026-12-31",
       metric: "reported_nav",
@@ -381,10 +395,25 @@ describe("hk-connect read path", () => {
       sourceUrl: null,
       officialExchangeTurnover: null,
     });
-    expect(() => assertSeedCatalog(extra)).toThrow(/种子目录行数/);
-    return expect(createHkConnectCatalogRead(extra).lines()).resolves.toMatchObject({
-      lines: expect.any(Array),
-    });
+    const tables = parseHkConnectCatalog(raw);
+    expect(readHkConnectDividends(tables, "520900")?.events).toContainEqual(
+      expect.objectContaining({
+        recordDate: "2026-08-14",
+        amountStatus: "exact",
+        cashTotalYuan: "14909367.97",
+      }),
+    );
+    expect(readHkConnectScales(tables, "513910")?.snapshots.map((row) => row.asOf)).toContain(
+      "2026-12-31",
+    );
+    expect(readHkConnectLines(tables).lines).toHaveLength(3);
+    expect(() => assertSeedCatalog(tables)).toThrow(/种子目录行数/);
+    const loaded = loadHkConnectCatalog();
+    expect(
+      loaded.dividendEvents.find((row) => row.code === "520900" && row.recordDate === "2026-08-14")
+        ?.amountStatus,
+    ).toBe("pending");
+    expect(loaded.scaleSnapshots.some((row) => row.asOf === "2026-12-31")).toBe(false);
   });
 
   it("reads a disclosed total and a previously rejected scale", () => {
@@ -519,8 +548,82 @@ describe("hk-connect read path", () => {
       officialExchangeTurnover: null,
     });
     expect(() => readHkConnectScales(tables, null)).toThrow(/未知产品/);
-    expect(readHkConnectScales(tables, "513910")?.snapshots.length).toBeGreaterThan(0);
+    expect(() => readHkConnectScales(tables, "513910")).toThrow(/未知产品/);
+    expect(() => readHkConnectLines(tables)).toThrow(/未知产品/);
     expect(readHkConnectDividends(tables, "520900")?.events.length).toBeGreaterThan(0);
+  });
+
+  it("rejects an index scale row on every scales read", () => {
+    const tables = catalog();
+    tables.scaleSnapshots.push({
+      displayOrder: 903,
+      code: "931233.CSI",
+      asOf: "2026-09-30",
+      metric: "reported_nav",
+      status: "confirmed",
+      navYuan: "1.00",
+      shares: null,
+      turnoverAvgYi: null,
+      unit: "yuan",
+      windowStart: null,
+      windowEnd: null,
+      window: null,
+      method: "基金定期报告",
+      sourceUrl: null,
+      officialExchangeTurnover: null,
+    });
+    expect(() => readHkConnectScales(tables, null)).toThrow(/指数没有规模/);
+    expect(() => readHkConnectScales(tables, "513910")).toThrow(/指数没有规模/);
+    expect(() => readHkConnectLines(tables)).toThrow(/指数没有规模/);
+    expect(readHkConnectDividends(tables, "520900")?.events.length).toBeGreaterThan(0);
+  });
+
+  it("checks feeder targets from the product rows the scale and dividend routes already load", () => {
+    const missing = catalog();
+    const feeder = missing.products.find((row) => row.code === "021142");
+    if (!feeder) throw new Error("missing 021142");
+    feeder.targetEtf = "999999";
+    expect(() => readHkConnectScales(missing, "021142")).toThrow(/目标 ETF/);
+    expect(() => readHkConnectDividends(missing, "021142")).toThrow(/目标 ETF/);
+
+    const ordinary = catalog();
+    const ordinaryFeeder = ordinary.products.find((row) => row.code === "021142");
+    if (!ordinaryFeeder) throw new Error("missing 021142");
+    ordinaryFeeder.targetEtf = "025189";
+    expect(() => readHkConnectScales(ordinary, null)).toThrow(/目标 ETF/);
+
+    const otherLine = catalog();
+    const otherFeeder = otherLine.products.find((row) => row.code === "021142");
+    if (!otherFeeder) throw new Error("missing 021142");
+    otherFeeder.targetEtf = "513920";
+    expect(() => readHkConnectScales(otherLine, "513910")).toThrow(/目标 ETF/);
+    expect(() => readHkConnectDividends(otherLine, "520900")).toThrow(/目标 ETF/);
+
+    const tracked = catalog();
+    const trackedFeeder = tracked.products.find((row) => row.code === "021142");
+    if (!trackedFeeder) throw new Error("missing 021142");
+    trackedFeeder.tracksIndex = "513910";
+    trackedFeeder.lineCode = "513910";
+    expect(() => readHkConnectScales(tracked, "021142")).toThrow(/指数不存在/);
+
+    const droppedIndex = catalog();
+    droppedIndex.products = droppedIndex.products.filter((row) => row.code !== "931722.CSI");
+    expect(() => readHkConnectDividends(droppedIndex, null)).toThrow(/缺少指数 931722.CSI/);
+
+    const unknownDividend = catalog();
+    const dividend = unknownDividend.dividendEvents[0];
+    if (!dividend) throw new Error("missing dividend");
+    dividend.code = "999999";
+    expect(() => readHkConnectDividends(unknownDividend, null)).toThrow(/分红指向未知产品/);
+    expect(readHkConnectScales(unknownDividend, "513910")?.snapshots.length).toBeGreaterThan(0);
+
+    const unknownWeight = catalog();
+    const weight = unknownWeight.observedWeights[0];
+    if (!weight) throw new Error("missing weight");
+    weight.indexCode = "999999";
+    expect(() => readHkConnectLines(unknownWeight)).toThrow(/观察权重指向未知指数/);
+    expect(readHkConnectScales(unknownWeight, "513910")?.snapshots.length).toBeGreaterThan(0);
+    expect(readHkConnectDividends(unknownWeight, "520900")?.events.length).toBeGreaterThan(0);
   });
 
   it("reads four-decimal fees and weights and queries only the tables each route needs", async () => {

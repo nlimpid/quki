@@ -195,6 +195,7 @@ describe("hk-connect read API", () => {
     expect(feeder.aumRule).toBe(HK_CONNECT_AUM_RULE);
     expect(feeder.aumRule).toBe(lines.aumRule);
     expect(feeder.aumRule).toContain("两层不得相加");
+    expect(feeder.snapshots.length).toBeGreaterThan(0);
     expect(
       feeder.snapshots.every(
         (row) => row.scaleNesting === "inside_target_etf" && row.targetEtf === "513910",
@@ -203,6 +204,7 @@ describe("hk-connect read API", () => {
     const etf = await readJson<FundScalesResponse>(
       await app().request("/api/funds/hk-connect-soe/scales?code=513910"),
     );
+    expect(etf.snapshots.length).toBeGreaterThan(0);
     expect(
       etf.snapshots.every(
         (row) => row.scaleNesting === "etf_includes_feeders" && row.targetEtf === null,
@@ -211,6 +213,7 @@ describe("hk-connect read API", () => {
     const ordinary = await readJson<FundScalesResponse>(
       await app().request("/api/funds/hk-connect-soe/scales?code=025189"),
     );
+    expect(ordinary.snapshots.length).toBeGreaterThan(0);
     expect(
       ordinary.snapshots.every(
         (row) => row.scaleNesting === "direct_index" && row.targetEtf === null,
@@ -292,7 +295,7 @@ describe("hk-connect read API", () => {
 
   it("logs fund read failures and does not return driver or SQL text", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const failure = new Error("SELECT password FROM fund_products WHERE url = 'mysql://secret'");
+    const failure = new Error("Unknown column 'nav_yuan' in field list");
     const source: MarketSource = {
       mode: "tidb",
       async listInstruments() {
@@ -329,14 +332,16 @@ describe("hk-connect read API", () => {
         const body = await readJson<{ message: string }>(response);
         expect(body.message).toBe("存储不可用");
         const text = JSON.stringify(body);
-        expect(text).not.toContain("SELECT");
-        expect(text).not.toContain("password");
-        expect(text).not.toContain("secret");
-        expect(text).not.toContain("mysql://");
+        expect(text).not.toContain("Unknown column");
+        expect(text).not.toContain("nav_yuan");
       }
-      expect(
-        spy.mock.calls.some((call) => call.some((part) => String(part).includes("SELECT"))),
-      ).toBe(true);
+      expect(spy.mock.calls.map((call) => String(call[0]))).toEqual([
+        "hk-connect lines failed",
+        "hk-connect relationships failed",
+        "hk-connect scales failed",
+        "hk-connect dividends failed",
+      ]);
+      expect(spy.mock.calls.every((call) => call[1] === failure)).toBe(true);
     } finally {
       spy.mockRestore();
     }
