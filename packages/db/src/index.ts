@@ -103,6 +103,7 @@ export {
   createHkConnectCatalogRead,
   feeText,
   moneyText,
+  weightText,
   parseHkConnectCatalog,
   readHkConnectDividends,
   readHkConnectLines,

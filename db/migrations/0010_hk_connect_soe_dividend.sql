@@ -1,5 +1,5 @@
 -- 港股通央企红利: indices, on-exchange ETFs, off-exchange feeders,
--- and ordinary index funds. Empty tables only.
+-- and ordinary index funds. This file creates the tables and does not insert rows.
 --
 -- Not listed in workers/crawler /admin/migrate. Do not apply this file to
 -- production from the change that added it, and do not call /admin/migrate

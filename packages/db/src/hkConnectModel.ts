@@ -14,6 +14,7 @@ import {
   type FundRelationship,
   type FundRelationshipsResponse,
   type FundScaleMetric,
+  type FundScaleReading,
   type FundScaleSnapshot,
   type FundScaleStatus,
   type FundScalesResponse,
@@ -22,40 +23,6 @@ import {
 
 const REQUIRED_LINES = ["931233.CSI", "931722.CSI", "HSSCSOY.HI"] as const;
 const REQUIRED_LINE_SET = new Set<string>(REQUIRED_LINES);
-
-const REJECTED_SCALE_KEYS = new Set([
-  "513910|2026-12-07",
-  "159266|2026-12-07",
-  "159333|2026-12-07",
-  "159281|2026-12-07",
-  "023573|2026-03-31",
-]);
-
-const REJECTED_NAV_YUAN = new Set([
-  "2662000000.00",
-  "312000000.00",
-  "237000000.00",
-  "220000000.00",
-  "102000000.00",
-  "2662000000",
-  "312000000",
-  "237000000",
-  "220000000",
-  "102000000",
-  "26.62",
-  "3.12",
-  "2.37",
-  "2.20",
-  "2.2",
-  "1.02",
-]);
-
-const PENDING_DIVIDEND_KEYS = new Set([
-  "520900|2026-08-14",
-  "520900|2026-11-13",
-  "520660|2026-07-14",
-  "520660|2026-10-19",
-]);
 
 const FALSE_WEIGHTING = /个股可超|可超\s*10|可超过\s*10|权重可超过|市值加权、/;
 
@@ -152,8 +119,24 @@ export function moneyText(value: unknown): string | null {
   return scaled(value, 2, false);
 }
 
+/**
+ * DECIMAL(7,4) fees and DECIMAL(8,4) weights. Keep two places, and keep a
+ * third or fourth place when it is not zero. A value the column accepts must
+ * stay readable.
+ */
+function percentPoints(value: unknown): string | null {
+  const fixed = scaled(value, 4, false);
+  if (fixed == null) return null;
+  const [whole, frac = ""] = fixed.split(".");
+  return `${whole}.${frac.replace(/0+$/, "").padEnd(2, "0")}`;
+}
+
 export function feeText(value: unknown): string | null {
-  return scaled(value, 2, false);
+  return percentPoints(value);
+}
+
+export function weightText(value: unknown): string | null {
+  return percentPoints(value);
 }
 
 export function turnoverText(value: unknown): string | null {
@@ -312,7 +295,7 @@ export function assertWeightServable(weight: FundObservedWeight): void {
   if (weight.status !== "observed" || weight.kind !== "observed_weight_between_rebalances") {
     throw new Error("事实表权重只能作为观察值");
   }
-  if (!/^\d+\.\d{2}$/.test(weight.weightPct)) throw new Error("观察权重格式不正确");
+  if (!/^\d+\.\d{2,4}$/.test(weight.weightPct)) throw new Error("观察权重格式不正确");
 }
 
 export function assertEdgeServable(edge: FundRelationship): void {
@@ -329,12 +312,6 @@ export function assertEdgeServable(edge: FundRelationship): void {
 }
 
 export function assertScaleServable(row: FundScaleSnapshot): void {
-  if (REJECTED_SCALE_KEYS.has(`${row.code}|${row.asOf}`)) {
-    throw new Error(`不提供 ${row.code} ${row.asOf} 的未确认规模`);
-  }
-  if (row.navYuan && REJECTED_NAV_YUAN.has(row.navYuan)) {
-    throw new Error("不提供未经一手报告确认的规模");
-  }
   if ((row.officialExchangeTurnover as boolean | null) === true) {
     throw new Error("近似成交额不是交易所官方成交额");
   }
@@ -372,6 +349,7 @@ export function assertScaleServable(row: FundScaleSnapshot): void {
   }
 }
 
+/** Pending totals stay null. Exact and derived totals are valid amounts. Cash dividends do not reduce share count. */
 export function assertDividendServable(event: FundDividendEvent): void {
   if (event.shareCountReduced !== false) throw new Error("现金分红不减少持有人份额");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(event.recordDate) || !/^\d{4}-\d{2}-\d{2}$/.test(event.exDate)) {
@@ -379,13 +357,6 @@ export function assertDividendServable(event: FundDividendEvent): void {
   }
   if (event.recordDate > event.exDate) throw new Error("除息日早于登记日");
   if (!event.cashPer10) throw new Error("缺少每 10 份派现");
-  const key = `${event.code}|${event.recordDate}`;
-  if (PENDING_DIVIDEND_KEYS.has(key)) {
-    if (event.amountStatus !== "pending" || event.cashTotalYuan != null) {
-      throw new Error(`${event.code} ${event.recordDate} 的现金总额尚未披露`);
-    }
-    return;
-  }
   if (event.amountStatus === "pending") {
     if (event.cashTotalYuan != null) throw new Error("待披露分红不能写入现金总额");
     return;
@@ -433,14 +404,39 @@ function byOrder<T extends { displayOrder: number }>(rows: T[]): T[] {
   return [...rows].sort((left, right) => left.displayOrder - right.displayOrder);
 }
 
-function assertRows(tables: HkConnectTables): void {
-  if (tables.products.length === 0) throw new Error("港股通央企红利产品尚未加载");
-  for (const product of tables.products) assertProductServable(product);
+function assertProducts(products: StoredProduct[]): Map<string, StoredProduct> {
+  if (products.length === 0) throw new Error("港股通央企红利产品尚未加载");
+  const byCode = new Map(products.map((product) => [product.code, product]));
+  if (byCode.size !== products.length) throw new Error("产品代码重复");
+  for (const product of products) assertProductServable(product);
+  return byCode;
+}
+
+/**
+ * Lines publishes coverage and productsWithoutConfirmedNav, so an invalid
+ * scale or dividend row fails this response. The other routes do not.
+ */
+function assertLinePayload(tables: HkConnectTables): void {
+  assertProducts(tables.products);
   for (const rule of tables.indexRules) assertRuleServable(rule);
   for (const weight of tables.observedWeights) assertWeightServable(weight);
   for (const edge of tables.relationships) assertEdgeServable(edge);
   for (const snapshot of tables.scaleSnapshots) assertScaleServable(snapshot);
   for (const event of tables.dividendEvents) assertDividendServable(event);
+}
+
+/** Close the product graph. Weight, scale, and dividend rows are not inputs. */
+function assertClosedProductGraph(
+  tables: Pick<HkConnectTables, "products" | "indexRules" | "relationships">,
+): void {
+  assembleLines({
+    products: tables.products,
+    indexRules: tables.indexRules,
+    relationships: tables.relationships,
+    observedWeights: [],
+    scaleSnapshots: [],
+    dividendEvents: [],
+  });
 }
 
 function assembleLines(tables: HkConnectTables): FundLine[] {
@@ -582,13 +578,8 @@ function productsWithoutConfirmedNav(tables: HkConnectTables): string[] {
     .map((product) => product.code);
 }
 
-function ready(tables: HkConnectTables): void {
-  assertRows(tables);
-  assembleLines(tables);
-}
-
 export function readHkConnectLines(tables: HkConnectTables): FundLinesResponse {
-  ready(tables);
+  assertLinePayload(tables);
   return {
     dataset: HK_CONNECT_DATASET,
     aumRule: HK_CONNECT_AUM_RULE,
@@ -599,7 +590,10 @@ export function readHkConnectLines(tables: HkConnectTables): FundLinesResponse {
 }
 
 export function readHkConnectRelationships(tables: HkConnectTables): FundRelationshipsResponse {
-  ready(tables);
+  assertProducts(tables.products);
+  for (const rule of tables.indexRules) assertRuleServable(rule);
+  for (const edge of tables.relationships) assertEdgeServable(edge);
+  assertClosedProductGraph(tables);
   return {
     dataset: HK_CONNECT_DATASET,
     aumRule: HK_CONNECT_AUM_RULE,
@@ -616,17 +610,29 @@ function compareScale(left: FundScaleSnapshot, right: FundScaleSnapshot): number
   );
 }
 
+function scaleReading(row: StoredScale, products: Map<string, StoredProduct>): FundScaleReading {
+  const product = products.get(row.code);
+  if (!product) throw new Error(`规模指向未知产品 ${row.code}`);
+  return {
+    ...publicScale(row),
+    scaleNesting: product.scaleNesting,
+    targetEtf: product.targetEtf,
+  };
+}
+
 export function readHkConnectScales(
   tables: HkConnectTables,
   code: string | null,
 ): FundScalesResponse | null {
-  ready(tables);
-  if (code != null && !tables.products.some((product) => product.code === code)) return null;
+  const products = assertProducts(tables.products);
+  for (const snapshot of tables.scaleSnapshots) assertScaleServable(snapshot);
+  if (code != null && !products.has(code)) return null;
   return {
     dataset: HK_CONNECT_DATASET,
+    aumRule: HK_CONNECT_AUM_RULE,
     snapshots: tables.scaleSnapshots
       .filter((row) => code == null || row.code === code)
-      .map(publicScale)
+      .map((row) => scaleReading(row, products))
       .sort(compareScale),
   };
 }
@@ -635,8 +641,9 @@ export function readHkConnectDividends(
   tables: HkConnectTables,
   code: string | null,
 ): FundDividendHistory | null {
-  ready(tables);
-  if (code != null && !tables.products.some((product) => product.code === code)) return null;
+  const products = assertProducts(tables.products);
+  for (const event of tables.dividendEvents) assertDividendServable(event);
+  if (code != null && !products.has(code)) return null;
   return {
     dataset: HK_CONNECT_DATASET,
     shareCountEffect: "none",
@@ -692,6 +699,44 @@ function scaleFromParts(input: {
   return row;
 }
 
+/**
+ * One-time paste review. These keys stay out of staging import only.
+ * A later confirmed quarter or a disclosed cash total must stay readable.
+ */
+const REJECTED_SCALE_KEYS = new Set([
+  "513910|2026-12-07",
+  "159266|2026-12-07",
+  "159333|2026-12-07",
+  "159281|2026-12-07",
+  "023573|2026-03-31",
+]);
+
+const REJECTED_NAV_YUAN = new Set([
+  "2662000000.00",
+  "312000000.00",
+  "237000000.00",
+  "220000000.00",
+  "102000000.00",
+  "2662000000",
+  "312000000",
+  "237000000",
+  "220000000",
+  "102000000",
+  "26.62",
+  "3.12",
+  "2.37",
+  "2.20",
+  "2.2",
+  "1.02",
+]);
+
+const PENDING_DIVIDEND_KEYS = new Set([
+  "520900|2026-08-14",
+  "520900|2026-11-13",
+  "520660|2026-07-14",
+  "520660|2026-10-19",
+]);
+
 export function acceptStagingScale(row: StagingScaleInput): FundScaleSnapshot | null {
   const dropped =
     row.ingest === false ||
@@ -702,11 +747,21 @@ export function acceptStagingScale(row: StagingScaleInput): FundScaleSnapshot | 
     if (row.status === "confirmed") throw new Error("未确认规模不能标成已确认");
     return null;
   }
+  if (REJECTED_SCALE_KEYS.has(`${row.code}|${row.asOf}`)) {
+    throw new Error(`不提供 ${row.code} ${row.asOf} 的未确认规模`);
+  }
   if (row.status !== "confirmed" && row.status !== "approximate") {
     throw new Error("规模状态无法确认");
   }
   if (row.metric !== "reported_nav" && row.metric !== "approximate_turnover") {
     throw new Error("规模口径无法确认");
+  }
+  const navYuan = moneyText(row.navYuan);
+  if (
+    (row.navYuan != null && REJECTED_NAV_YUAN.has(row.navYuan)) ||
+    (navYuan != null && REJECTED_NAV_YUAN.has(navYuan))
+  ) {
+    throw new Error("不提供未经一手报告确认的规模");
   }
   const window = row.window ? splitWindow(row.window) : { start: null, end: null };
   const stored = scaleFromParts({
@@ -715,7 +770,7 @@ export function acceptStagingScale(row: StagingScaleInput): FundScaleSnapshot | 
     asOf: row.asOf,
     metric: row.metric,
     status: row.status,
-    navYuan: moneyText(row.navYuan),
+    navYuan,
     shares: shareText(row.shares),
     turnoverAvgYi: turnoverText(row.turnoverAvgYi),
     windowStart: window.start,
@@ -753,12 +808,19 @@ export function acceptStagingDividend(row: StagingDividendInput): FundDividendEv
   }
   const cashPer10 = cashPer10Text(row.cashPer10);
   if (!cashPer10) throw new Error("缺少每 10 份派现");
+  const cashTotalYuan = moneyText(row.cashTotalYuan);
+  if (
+    PENDING_DIVIDEND_KEYS.has(`${row.code}|${row.recordDate}`) &&
+    (row.amountStatus !== "pending" || cashTotalYuan != null)
+  ) {
+    throw new Error(`${row.code} ${row.recordDate} 的现金总额尚未披露`);
+  }
   const event: FundDividendEvent = {
     code: row.code,
     recordDate: row.recordDate,
     exDate: row.exDate,
     cashPer10,
-    cashTotalYuan: moneyText(row.cashTotalYuan),
+    cashTotalYuan,
     amountStatus: row.amountStatus,
     shareCountReduced: false,
     schemeSourceUrl: row.schemeSourceUrl,
@@ -826,7 +888,7 @@ function parseRule(row: Record<string, unknown>): StoredRule {
 }
 
 function parseWeight(row: Record<string, unknown>): StoredWeight {
-  const weightPct = moneyText(row.weightPct);
+  const weightPct = weightText(row.weightPct);
   if (!weightPct) throw new Error("missing weightPct");
   return {
     displayOrder: positiveInt(row.displayOrder, "displayOrder"),

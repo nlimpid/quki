@@ -1,11 +1,12 @@
 import { createHkConnectCatalogRead } from "@quki/db";
-import type {
-  FundDividendHistory,
-  FundLinesResponse,
-  FundRelationshipsResponse,
-  FundScalesResponse,
+import {
+  HK_CONNECT_AUM_RULE,
+  type FundDividendHistory,
+  type FundLinesResponse,
+  type FundRelationshipsResponse,
+  type FundScalesResponse,
 } from "@quki/types";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { loadHkConnectCatalog } from "../../../packages/db/src/hkConnectCatalog.js";
 import { createApp, type MarketSource } from "./app.js";
@@ -184,6 +185,39 @@ describe("hk-connect read API", () => {
     );
   });
 
+  it("exposes the nesting rule on scales", async () => {
+    const lines = await readJson<FundLinesResponse>(
+      await app().request("/api/funds/hk-connect-soe/lines"),
+    );
+    const feeder = await readJson<FundScalesResponse>(
+      await app().request("/api/funds/hk-connect-soe/scales?code=021142"),
+    );
+    expect(feeder.aumRule).toBe(HK_CONNECT_AUM_RULE);
+    expect(feeder.aumRule).toBe(lines.aumRule);
+    expect(feeder.aumRule).toContain("两层不得相加");
+    expect(
+      feeder.snapshots.every(
+        (row) => row.scaleNesting === "inside_target_etf" && row.targetEtf === "513910",
+      ),
+    ).toBe(true);
+    const etf = await readJson<FundScalesResponse>(
+      await app().request("/api/funds/hk-connect-soe/scales?code=513910"),
+    );
+    expect(
+      etf.snapshots.every(
+        (row) => row.scaleNesting === "etf_includes_feeders" && row.targetEtf === null,
+      ),
+    ).toBe(true);
+    const ordinary = await readJson<FundScalesResponse>(
+      await app().request("/api/funds/hk-connect-soe/scales?code=025189"),
+    );
+    expect(
+      ordinary.snapshots.every(
+        (row) => row.scaleNesting === "direct_index" && row.targetEtf === null,
+      ),
+    ).toBe(true);
+  });
+
   it("keeps pending dividend cash totals null and does not reduce share count", async () => {
     const response = await app().request("/api/funds/hk-connect-soe/dividends?code=520900");
     const body = await readJson<FundDividendHistory>(response);
@@ -228,6 +262,7 @@ describe("hk-connect read API", () => {
   });
 
   it("redacts connection strings from storage errors", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const source: MarketSource = {
       mode: "tidb",
       async listInstruments() {
@@ -243,11 +278,68 @@ describe("hk-connect read API", () => {
         throw new Error("connect mysql://user:secret@tidb.example/quki failed");
       },
     };
-    const response = await createApp(source).request("/api/funds/hk-connect-soe/lines");
-    expect(response.status).toBe(503);
-    const body = await readJson<{ message: string }>(response);
-    expect(body.message).toBe("存储不可用");
-    expect(JSON.stringify(body)).not.toContain("secret");
+    try {
+      const response = await createApp(source).request("/api/funds/hk-connect-soe/lines");
+      expect(response.status).toBe(503);
+      const body = await readJson<{ message: string }>(response);
+      expect(body.message).toBe("存储不可用");
+      expect(JSON.stringify(body)).not.toContain("secret");
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("logs fund read failures and does not return driver or SQL text", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failure = new Error("SELECT password FROM fund_products WHERE url = 'mysql://secret'");
+    const source: MarketSource = {
+      mode: "tidb",
+      async listInstruments() {
+        return [];
+      },
+      async getDailyBars() {
+        return [];
+      },
+      async countInstruments() {
+        return 0;
+      },
+      async getHkConnectLines() {
+        throw failure;
+      },
+      async getHkConnectRelationships() {
+        throw failure;
+      },
+      async getHkConnectScales() {
+        throw failure;
+      },
+      async getHkConnectDividends() {
+        throw failure;
+      },
+    };
+    try {
+      for (const path of [
+        "/api/funds/hk-connect-soe/lines",
+        "/api/funds/hk-connect-soe/relationships",
+        "/api/funds/hk-connect-soe/scales",
+        "/api/funds/hk-connect-soe/dividends",
+      ]) {
+        const response = await createApp(source).request(path);
+        expect(response.status).toBe(503);
+        const body = await readJson<{ message: string }>(response);
+        expect(body.message).toBe("存储不可用");
+        const text = JSON.stringify(body);
+        expect(text).not.toContain("SELECT");
+        expect(text).not.toContain("password");
+        expect(text).not.toContain("secret");
+        expect(text).not.toContain("mysql://");
+      }
+      expect(
+        spy.mock.calls.some((call) => call.some((part) => String(part).includes("SELECT"))),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("does not publish a sum of ETF and feeder assets", async () => {

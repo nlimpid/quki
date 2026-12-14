@@ -11,6 +11,7 @@ import {
   assertScaleServable,
   assertSeedCatalog,
   cashPer10Text,
+  createHkConnectCatalogRead,
   feeText,
   moneyText,
   readHkConnectDividends,
@@ -18,6 +19,7 @@ import {
   readHkConnectRelationships,
   readHkConnectScales,
   renderHkConnectSeedSql,
+  weightText,
   shareText,
   turnoverText,
   type HkConnectTables,
@@ -239,6 +241,22 @@ describe("hk-connect catalog", () => {
     expect(() => acceptStagingDividend({ ...pending, cashTotalYuan: "14909367.97" })).toThrow(
       /尚未披露/,
     );
+    expect(() =>
+      acceptStagingDividend({
+        ...pending,
+        amountStatus: "exact",
+        cashTotalYuan: "14909367.97",
+      }),
+    ).toThrow(/尚未披露/);
+    expect(() =>
+      acceptStagingDividend({
+        ...pending,
+        code: "513910",
+        recordDate: "2026-01-15",
+        exDate: "2026-01-16",
+        cashTotalYuan: "1.00",
+      }),
+    ).toThrow(/待披露分红不能写入现金总额/);
   });
 
   it("labels approximate turnover and leaves a later confirmed quarter readable", () => {
@@ -330,7 +348,281 @@ describe("hk-connect sql", () => {
     expect(moneyText("2994046791.97")).toBe("2994046791.97");
     expect(turnoverText("0.639")).toBe("0.6390");
     expect(feeText("0.0900")).toBe("0.09");
+    expect(feeText("0.0750")).toBe("0.075");
+    expect(feeText("0.125")).toBe("0.125");
+    expect(weightText("11.8300")).toBe("11.83");
+    expect(weightText("11.8250")).toBe("11.825");
+    expect(() => feeText("0.07501")).toThrow(/exceeds 4 places/);
+    expect(() => weightText("11.82501")).toThrow(/exceeds 4 places/);
     expect(shareText("371490913.4000")).toBe("371490913.4");
     expect(cashPer10Text("0.100000")).toBe("0.1");
   });
 });
+
+describe("hk-connect read path", () => {
+  it("does not freeze the 2026-09-30 snapshot in the catalog loader", () => {
+    const source = readFileSync(resolve("packages/db/src/hkConnectCatalog.ts"), "utf8");
+    expect(source).not.toContain("assertSeedCatalog");
+    const extra = structuredClone(catalog());
+    extra.scaleSnapshots.push({
+      displayOrder: 900,
+      code: "513910",
+      asOf: "2026-12-31",
+      metric: "reported_nav",
+      status: "confirmed",
+      navYuan: "3000000000.00",
+      shares: "100",
+      turnoverAvgYi: null,
+      unit: "yuan",
+      windowStart: null,
+      windowEnd: null,
+      window: null,
+      method: "基金定期报告",
+      sourceUrl: null,
+      officialExchangeTurnover: null,
+    });
+    expect(() => assertSeedCatalog(extra)).toThrow(/种子目录行数/);
+    return expect(createHkConnectCatalogRead(extra).lines()).resolves.toMatchObject({
+      lines: expect.any(Array),
+    });
+  });
+
+  it("reads a disclosed total and a previously rejected scale", () => {
+    const tables = catalog();
+    const event = tables.dividendEvents.find(
+      (row) => row.code === "520900" && row.recordDate === "2026-08-14",
+    );
+    if (!event) throw new Error("missing 520900 dividend");
+    event.amountStatus = "exact";
+    event.cashTotalYuan = "14909367.97";
+    tables.scaleSnapshots.push({
+      displayOrder: 901,
+      code: "513910",
+      asOf: "2026-12-07",
+      metric: "reported_nav",
+      status: "confirmed",
+      navYuan: "2662000000.00",
+      shares: null,
+      turnoverAvgYi: null,
+      unit: "yuan",
+      windowStart: null,
+      windowEnd: null,
+      window: null,
+      method: "基金定期报告",
+      sourceUrl: null,
+      officialExchangeTurnover: null,
+    });
+    expect(readHkConnectDividends(tables, "520900")?.events).toContainEqual(
+      expect.objectContaining({
+        recordDate: "2026-08-14",
+        amountStatus: "exact",
+        cashTotalYuan: "14909367.97",
+        shareCountReduced: false,
+      }),
+    );
+    expect(readHkConnectScales(tables, "513910")?.snapshots.map((row) => row.asOf)).toContain(
+      "2026-12-07",
+    );
+    expect(readHkConnectLines(tables).lines).toHaveLength(3);
+    expect(readHkConnectRelationships(tables).edges).toHaveLength(28);
+  });
+
+  it("keeps a pasted yuan figure out of staging and readable once stored", () => {
+    expect(() =>
+      acceptStagingScale({
+        code: "513920",
+        asOf: "2026-12-31",
+        metric: "reported_nav",
+        status: "confirmed",
+        navYuan: "26.62",
+        shares: null,
+        turnoverAvgYi: null,
+        window: null,
+        method: "基金定期报告",
+        sourceUrl: null,
+        ingest: true,
+      }),
+    ).toThrow(/未经一手报告确认/);
+    const tables = catalog();
+    const row = tables.scaleSnapshots.find((item) => item.code === "513920");
+    if (!row) throw new Error("missing 513920 scale");
+    row.navYuan = "26.62";
+    expect(readHkConnectScales(tables, "513920")?.snapshots).toContainEqual(
+      expect.objectContaining({ navYuan: "26.62", scaleNesting: "etf_includes_feeders" }),
+    );
+  });
+
+  it("does not let one table's bad row fail the other reads", () => {
+    const pendingTotal = catalog();
+    const pending = pendingTotal.dividendEvents.find((row) => row.amountStatus === "pending");
+    if (!pending) throw new Error("missing pending dividend");
+    pending.cashTotalYuan = "1.00";
+    expect(() => readHkConnectDividends(pendingTotal, null)).toThrow(/待披露/);
+    expect(() => readHkConnectLines(pendingTotal)).toThrow(/待披露/);
+    expect(readHkConnectScales(pendingTotal, "513910")?.snapshots.length).toBeGreaterThan(0);
+    expect(readHkConnectRelationships(pendingTotal).edges).toHaveLength(28);
+
+    const badWeight = catalog();
+    const weight = badWeight.observedWeights[0];
+    if (!weight) throw new Error("missing weight");
+    weight.weightPct = "11.82501";
+    expect(() => readHkConnectLines(badWeight)).toThrow(/观察权重/);
+    expect(readHkConnectScales(badWeight, null)?.aumRule).toContain("不得相加");
+    expect(readHkConnectDividends(badWeight, null)?.shareCountEffect).toBe("none");
+    expect(readHkConnectRelationships(badWeight).edges).toHaveLength(28);
+
+    const badScale = catalog();
+    const scale = badScale.scaleSnapshots.find((row) => row.status === "confirmed");
+    if (!scale) throw new Error("missing scale");
+    scale.navYuan = null;
+    expect(() => readHkConnectScales(badScale, null)).toThrow(/已确认规模/);
+    expect(() => readHkConnectLines(badScale)).toThrow(/已确认规模/);
+    expect(readHkConnectDividends(badScale, "520900")?.events.length).toBeGreaterThan(0);
+    expect(readHkConnectRelationships(badScale).edges).toHaveLength(28);
+
+    const badRule = catalog();
+    const rule = badRule.indexRules[0];
+    if (!rule) throw new Error("missing rule");
+    rule.weighting = "个股可超 10";
+    expect(() => readHkConnectRelationships(badRule)).toThrow(/编制方案/);
+    expect(readHkConnectScales(badRule, "025189")?.snapshots[0]).toMatchObject({
+      scaleNesting: "direct_index",
+      targetEtf: null,
+    });
+    expect(readHkConnectDividends(badRule, "025189")?.events).toEqual([]);
+
+    const reduced = catalog();
+    const event = reduced.dividendEvents[0];
+    if (!event) throw new Error("missing dividend");
+    (event as { shareCountReduced: boolean }).shareCountReduced = true;
+    expect(() => readHkConnectDividends(reduced, null)).toThrow(/不减少持有人份额/);
+    expect(readHkConnectScales(reduced, "513910")?.snapshots.length).toBeGreaterThan(0);
+  });
+
+  it("refuses a scale row whose product is unknown", () => {
+    const tables = catalog();
+    tables.scaleSnapshots.push({
+      displayOrder: 902,
+      code: "999999",
+      asOf: "2026-09-30",
+      metric: "reported_nav",
+      status: "confirmed",
+      navYuan: "1.00",
+      shares: null,
+      turnoverAvgYi: null,
+      unit: "yuan",
+      windowStart: null,
+      windowEnd: null,
+      window: null,
+      method: "基金定期报告",
+      sourceUrl: null,
+      officialExchangeTurnover: null,
+    });
+    expect(() => readHkConnectScales(tables, null)).toThrow(/未知产品/);
+    expect(readHkConnectScales(tables, "513910")?.snapshots.length).toBeGreaterThan(0);
+    expect(readHkConnectDividends(tables, "520900")?.events.length).toBeGreaterThan(0);
+  });
+
+  it("reads four-decimal fees and weights and queries only the tables each route needs", async () => {
+    const tables = catalog();
+    const rows = driverRows(tables);
+    const products = rows.fund_products;
+    const weights = rows.fund_index_weight_observations;
+    if (!products || !weights) throw new Error("missing driver tables");
+    const product = products.find((row) => row.code === "032236");
+    const observed = weights.find((row) => row.constituent === "0857.HK");
+    if (!product || !observed) throw new Error("missing driver row");
+    product.management_fee_pct = "0.0750";
+    observed.weight_pct = "11.8250";
+    const lines = await createHkConnectStore(fakeConn(rows)).lines();
+    const feeder = lines.lines
+      .flatMap((line) => line.etfs.flatMap((group) => group.feeders))
+      .find((fund) => fund.code === "032236");
+    expect(feeder?.managementFeePct).toBe("0.075");
+    expect(
+      lines.lines
+        .find((line) => line.index.code === "931722.CSI")
+        ?.index.observedWeights.find((row) => row.constituent === "0857.HK")?.weightPct,
+    ).toBe("11.825");
+    const scales = await createHkConnectStore(fakeConn(rows)).scales("032236");
+    expect(scales?.snapshots).toEqual([]);
+    expect((await createHkConnectStore(fakeConn(rows)).relationships()).edges).toHaveLength(28);
+
+    const broken = driverRows(tables);
+    const brokenWeights = broken.fund_index_weight_observations;
+    const bad = brokenWeights?.[0];
+    if (!bad) throw new Error("missing weight row");
+    bad.weight_pct = "11.82501";
+    const brokenStore = createHkConnectStore(fakeConn(broken));
+    await expect(brokenStore.lines()).rejects.toThrow(/exceeds 4 places/);
+    expect((await brokenStore.scales(null))?.snapshots.length).toBeGreaterThan(0);
+    expect((await brokenStore.dividends(null))?.events.length).toBeGreaterThan(0);
+    expect((await brokenStore.relationships()).edges).toHaveLength(28);
+
+    await expectQueries(tables, (store) => store.lines(), [
+      "fund_products",
+      "fund_index_rules",
+      "fund_index_weight_observations",
+      "fund_relationships",
+      "fund_scale_snapshots",
+      "fund_dividend_events",
+    ]);
+    await expectQueries(tables, (store) => store.relationships(), [
+      "fund_products",
+      "fund_index_rules",
+      "fund_relationships",
+    ]);
+    await expectQueries(tables, (store) => store.scales("513910"), [
+      "fund_products",
+      "fund_scale_snapshots",
+    ]);
+    await expectQueries(tables, (store) => store.dividends("520900"), [
+      "fund_products",
+      "fund_dividend_events",
+    ]);
+
+    const failing = driverRows(tables);
+    const store = createHkConnectStore({
+      async execute(sql) {
+        if (sql.includes("FROM fund_dividend_events")) {
+          throw new Error("SELECT failed on fund_dividend_events");
+        }
+        const table = Object.keys(failing).find((name) => sql.includes(`FROM ${name}`));
+        if (!table) throw new Error(`unexpected sql ${sql}`);
+        return { rows: failing[table] ?? [] };
+      },
+    });
+    expect((await store.scales("513910"))?.aumRule).toContain("不得相加");
+    expect((await store.relationships()).edges).toHaveLength(28);
+    await expect(store.dividends(null)).rejects.toThrow(/fund_dividend_events/);
+    await expect(store.lines()).rejects.toThrow(/fund_dividend_events/);
+  });
+});
+
+function expectQueries(
+  tables: HkConnectTables,
+  run: (store: ReturnType<typeof createHkConnectStore>) => Promise<unknown>,
+  expected: string[],
+): Promise<void> {
+  const queried: string[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const rows = driverRows(tables);
+  const store = createHkConnectStore({
+    async execute(sql) {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      const table = Object.keys(rows).find((name) => sql.includes(`FROM ${name}`));
+      if (!table) throw new Error(`unexpected sql ${sql}`);
+      queried.push(table);
+      return { rows: rows[table] ?? [] };
+    },
+  });
+  return run(store).then(() => {
+    expect(queried.slice().sort()).toEqual([...expected].sort());
+    expect(maxInFlight).toBe(expected.length);
+    expect(new Set(queried).size).toBe(queried.length);
+  });
+}
