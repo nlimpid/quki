@@ -1,4 +1,4 @@
-/* Shared paper/charcoal shell for stocks, portfolio, backtest, and rotation.
+/* Shared paper/charcoal shell for stocks, portfolio, funds, backtest, and rotation.
    Index keeps .qk-index, including its hero and the repaired range slider.
    Chart series colors stay on their own variables. */
 
@@ -632,6 +632,81 @@
 .drawer__dialog [data-focus-visible="true"] {
   outline: 2px solid var(--qk-ink);
   outline-offset: 2px;
+}
+
+.qk-product .fund-gap {
+  margin-top: 16px;
+}
+
+.qk-product .fund-title {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--qk-ink);
+}
+
+.qk-product .fund-rule {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.qk-product .fund-source {
+  color: var(--qk-ink-2);
+  text-underline-offset: 2px;
+}
+
+.qk-product .fund-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qk-product .fund-fees,
+.qk-product .fund-figure-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.qk-product .fund-keep {
+  white-space: nowrap;
+}
+
+.qk-product .fund-empty {
+  padding: 4px 24px 24px;
+}
+
+.qk-product .div-table td.fund-name,
+.qk-product .div-table td.fund-figure,
+.qk-product .div-table td.fund-note {
+  white-space: normal;
+  vertical-align: top;
+}
+
+.qk-product .div-table td.fund-meta {
+  white-space: nowrap;
+  vertical-align: top;
+}
+
+.qk-product .fund-fees > span {
+  white-space: nowrap;
+}
+
+.qk-product .div-table td.fund-name {
+  min-width: 14rem;
+}
+
+.qk-product .div-table tr.fund-child td:first-child {
+  padding-left: 28px;
+  box-shadow: inset 2px 0 0 var(--qk-rule);
+}
+
+.qk-product .stock-card.fund-child {
+  margin-left: 16px;
+  border-left: 2px solid var(--qk-rule);
+  padding-left: 12px;
 }
 
 @media (max-width: 800px) {

@@ -59,8 +59,61 @@ describe("product shell stays visual", () => {
       "平安银行",
       "中芯国际",
       "扣税后",
+      "港股通央企红利",
+      "联接规模已含于目标",
+      "待披露",
+      "近似成交额",
+      "非官方",
+      "观察权重",
+      "交银施罗德",
+      "新设份额",
     ];
     const missing = [...new Set(words.join(""))].filter((char) => !covered.has(char.charCodeAt(0)));
+    expect(missing).toEqual([]);
+  });
+
+  it("covers the 港股通央企红利 page and the catalog text it renders", () => {
+    const covered = new Set<number>();
+    for (const match of read("apps/web/src/fonts.css").matchAll(
+      /U\+([0-9A-F]+)(?:-([0-9A-F]+))?/g,
+    )) {
+      const start = Number.parseInt(match[1] ?? "0", 16);
+      const end = Number.parseInt(match[2] ?? match[1] ?? "0", 16);
+      for (let code = start; code <= end; code += 1) covered.add(code);
+    }
+    const catalog = JSON.parse(read("data/seed/hk-connect-soe/catalog.json")) as {
+      products: { name: string; manager: string | null }[];
+      indexRules: {
+        weighting: string;
+        rebalance: string | null;
+        methodologyVersion: string | null;
+        weightFactorNote: string | null;
+      }[];
+      observedWeights: { name: string }[];
+      dividendEvents: { notes: string | null }[];
+      scaleSnapshots: { status: string; method: string }[];
+    };
+    const rendered = [
+      read("apps/web/src/pages/HkConnectPage.tsx"),
+      read("apps/web/src/lib/hkConnectView.ts"),
+      read("apps/web/src/lib/hkConnectApi.ts"),
+      read("packages/types/src/hkConnectSoe.ts"),
+      ...catalog.products.flatMap((row) => [row.name, row.manager ?? ""]),
+      ...catalog.indexRules.flatMap((row) => [
+        row.weighting,
+        row.rebalance ?? "",
+        row.methodologyVersion ?? "",
+        row.weightFactorNote ?? "",
+      ]),
+      ...catalog.observedWeights.map((row) => row.name),
+      ...catalog.dividendEvents.map((row) => row.notes ?? ""),
+      ...catalog.scaleSnapshots
+        .filter((row) => row.status === "approximate")
+        .map((row) => row.method),
+    ].join("");
+    const missing = [...new Set(rendered)].filter(
+      (char) => char.charCodeAt(0) > 127 && !covered.has(char.charCodeAt(0)),
+    );
     expect(missing).toEqual([]);
   });
 });
