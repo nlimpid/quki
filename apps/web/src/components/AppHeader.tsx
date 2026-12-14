@@ -8,7 +8,7 @@ import { useAuth } from "../lib/auth.js";
 import { headerControl, showExpiryBanner, showRelogin } from "../lib/authState.js";
 import { useTheme } from "../lib/theme.js";
 
-export type ActiveNav = "index" | "backtest" | "rotation" | "stocks" | "portfolio";
+export type ActiveNav = "index" | "backtest" | "rotation" | "stocks" | "portfolio" | "hkConnect";
 
 export function AppHeader({
   code = "H30269",
@@ -56,6 +56,7 @@ export function AppHeader({
           <nav className="main-nav" aria-label="主导航">
             {item("index", indexHref, "指数")}
             {item("stocks", "/stocks", "个股")}
+            {item("hkConnect", "/funds/hk-connect-soe", "央企红利")}
             {item("portfolio", "/portfolio", "持仓")}
             <span className="nav-split" aria-hidden="true" />
             {item("backtest", `/index/${code}/backtest${query}`, "回测")}

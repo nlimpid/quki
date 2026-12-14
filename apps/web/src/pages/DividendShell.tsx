@@ -8,7 +8,7 @@ export function DividendShell({
   activeNav,
   children,
 }: {
-  activeNav: Extract<ActiveNav, "stocks" | "portfolio">;
+  activeNav: Extract<ActiveNav, "stocks" | "portfolio" | "hkConnect">;
   children: ReactNode;
 }) {
   return (

@@ -9,6 +9,7 @@ import { BacktestRoute, LayoutRoute, OverviewRoute, RootRedirect } from "./App.j
 import { AuthProvider } from "./lib/auth.js";
 import { logoutReturnUrl } from "./lib/authState.js";
 import { bearerForUser } from "./lib/authClient.js";
+import { HkConnectPage } from "./pages/HkConnectPage.js";
 import { PortfolioPage } from "./pages/PortfolioPage.js";
 import { RotationPage } from "./pages/RotationPage.js";
 import { StockPage } from "./pages/StockPage.js";
@@ -104,6 +105,7 @@ const router = createBrowserRouter([
       },
       { path: "/rotation", element: <RotationPage /> },
       { path: "/rotation/:pairId", element: <RotationPage /> },
+      { path: "/funds/hk-connect-soe", element: <HkConnectPage /> },
       { path: "/stocks", element: <StocksPage /> },
       { path: "/stock/:code", element: <StockPage /> },
       { path: "/portfolio", element: <PortfolioPage /> },
