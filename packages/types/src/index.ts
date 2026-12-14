@@ -406,6 +406,7 @@ export type {
   FundRelationshipsResponse,
   FundScaleMetric,
   FundScaleNesting,
+  FundScaleReading,
   FundScaleSnapshot,
   FundScaleStatus,
   FundScalesResponse,

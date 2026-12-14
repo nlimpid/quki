@@ -92,6 +92,11 @@ function publicStorageMessage(error: unknown): string {
   return message;
 }
 
+function fundReadError(route: string, error: unknown): { error: "storage_error"; message: string } {
+  console.error(`hk-connect ${route} failed`, error);
+  return { error: "storage_error", message: "存储不可用" };
+}
+
 function parseMarket(value: string | undefined): StockMarketFilter {
   if (value === "SH" || value === "SZ" || value === "BJ") return value;
   return "ALL";
@@ -327,7 +332,7 @@ export function createApp(source: MarketSource, auth: AuthRuntime = unavailableA
     try {
       return c.json(await source.getHkConnectLines());
     } catch (error) {
-      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+      return c.json(fundReadError("lines", error), 503);
     }
   });
 
@@ -338,7 +343,7 @@ export function createApp(source: MarketSource, auth: AuthRuntime = unavailableA
     try {
       return c.json(await source.getHkConnectRelationships());
     } catch (error) {
-      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+      return c.json(fundReadError("relationships", error), 503);
     }
   });
 
@@ -353,7 +358,7 @@ export function createApp(source: MarketSource, auth: AuthRuntime = unavailableA
       if (!body) return c.json({ error: "not_found", message: "未找到该产品" }, 404);
       return c.json(body);
     } catch (error) {
-      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+      return c.json(fundReadError("scales", error), 503);
     }
   });
 
@@ -368,7 +373,7 @@ export function createApp(source: MarketSource, auth: AuthRuntime = unavailableA
       if (!body) return c.json({ error: "not_found", message: "未找到该产品" }, 404);
       return c.json(body);
     } catch (error) {
-      return c.json({ error: "storage_error", message: publicStorageMessage(error) }, 503);
+      return c.json(fundReadError("dividends", error), 503);
     }
   });
 

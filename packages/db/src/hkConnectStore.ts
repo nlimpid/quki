@@ -13,6 +13,7 @@ import {
   cashPer10Text,
   feeText,
   moneyText,
+  weightText,
   readHkConnectDividends,
   readHkConnectLines,
   readHkConnectRelationships,
@@ -21,7 +22,6 @@ import {
   trimAmount,
   turnoverText,
   type HkConnectRead,
-  type HkConnectTables,
   type StoredDividend,
   type StoredEdge,
   type StoredProduct,
@@ -143,6 +143,7 @@ function productType(value: unknown): FundProductType {
 }
 
 function shareClass(value: unknown): FundShareClass | null {
+  // Matches fund_products.share_class ENUM('A','C','T'). Widen the column and this check together.
   if (value == null) return null;
   if (value === "A" || value === "C" || value === "T") return value;
   throw new Error("份额类别不正确");
@@ -228,7 +229,7 @@ export function mapFundRuleRow(row: Record<string, unknown>): StoredRule {
 }
 
 export function mapFundWeightRow(row: Record<string, unknown>): StoredWeight {
-  const weightPct = moneyText(row.weight_pct);
+  const weightPct = weightText(row.weight_pct);
   if (!weightPct) throw new Error("缺少观察权重");
   if (row.kind !== "observed_weight_between_rebalances" || row.status !== "observed") {
     throw new Error("事实表权重只能作为观察值");
@@ -318,34 +319,89 @@ export function mapFundDividendRow(row: Record<string, unknown>): StoredDividend
   };
 }
 
-async function loadTables(conn: SqlConn): Promise<HkConnectTables> {
-  const products = rowsOf(await conn.execute(PRODUCT_SQL)).map(mapFundProductRow);
-  const indexRules = rowsOf(await conn.execute(RULE_SQL)).map(mapFundRuleRow);
-  const observedWeights = rowsOf(await conn.execute(WEIGHT_SQL)).map(mapFundWeightRow);
-  const relationships = rowsOf(await conn.execute(EDGE_SQL)).map(mapFundEdgeRow);
-  const scaleSnapshots = rowsOf(await conn.execute(SCALE_SQL)).map(mapFundScaleRow);
-  const dividendEvents = rowsOf(await conn.execute(DIVIDEND_SQL)).map(mapFundDividendRow);
-  return { products, indexRules, observedWeights, relationships, scaleSnapshots, dividendEvents };
+async function loadMapped<T>(
+  conn: SqlConn,
+  sql: string,
+  map: (row: Record<string, unknown>) => T,
+): Promise<T[]> {
+  return rowsOf(await conn.execute(sql)).map(map);
 }
 
 /**
- * Reads fund products from TiDB. This does not insert rows and does not call
- * migrate or ingest. New confirmed quarters stay readable; rejected pasted
- * scales and pending cash totals still fail closed.
+ * Reads 港股通央企红利 rows from TiDB. Does not insert, migrate, or ingest.
+ * Each method loads only the tables that method returns. Lines also loads
+ * scales and dividends because coverage and productsWithoutConfirmedNav come
+ * from those tables. One-time paste filters stay in the staging importers.
  */
 export function createHkConnectStore(conn: SqlConn): HkConnectRead {
   return {
     async lines() {
-      return readHkConnectLines(await loadTables(conn));
+      const [products, indexRules, observedWeights, relationships, scaleSnapshots, dividendEvents] =
+        await Promise.all([
+          loadMapped(conn, PRODUCT_SQL, mapFundProductRow),
+          loadMapped(conn, RULE_SQL, mapFundRuleRow),
+          loadMapped(conn, WEIGHT_SQL, mapFundWeightRow),
+          loadMapped(conn, EDGE_SQL, mapFundEdgeRow),
+          loadMapped(conn, SCALE_SQL, mapFundScaleRow),
+          loadMapped(conn, DIVIDEND_SQL, mapFundDividendRow),
+        ]);
+      return readHkConnectLines({
+        products,
+        indexRules,
+        observedWeights,
+        relationships,
+        scaleSnapshots,
+        dividendEvents,
+      });
     },
     async relationships() {
-      return readHkConnectRelationships(await loadTables(conn));
+      const [products, indexRules, relationships] = await Promise.all([
+        loadMapped(conn, PRODUCT_SQL, mapFundProductRow),
+        loadMapped(conn, RULE_SQL, mapFundRuleRow),
+        loadMapped(conn, EDGE_SQL, mapFundEdgeRow),
+      ]);
+      return readHkConnectRelationships({
+        products,
+        indexRules,
+        observedWeights: [],
+        relationships,
+        scaleSnapshots: [],
+        dividendEvents: [],
+      });
     },
     async scales(code) {
-      return readHkConnectScales(await loadTables(conn), code);
+      const [products, scaleSnapshots] = await Promise.all([
+        loadMapped(conn, PRODUCT_SQL, mapFundProductRow),
+        loadMapped(conn, SCALE_SQL, mapFundScaleRow),
+      ]);
+      return readHkConnectScales(
+        {
+          products,
+          indexRules: [],
+          observedWeights: [],
+          relationships: [],
+          scaleSnapshots,
+          dividendEvents: [],
+        },
+        code,
+      );
     },
     async dividends(code) {
-      return readHkConnectDividends(await loadTables(conn), code);
+      const [products, dividendEvents] = await Promise.all([
+        loadMapped(conn, PRODUCT_SQL, mapFundProductRow),
+        loadMapped(conn, DIVIDEND_SQL, mapFundDividendRow),
+      ]);
+      return readHkConnectDividends(
+        {
+          products,
+          indexRules: [],
+          observedWeights: [],
+          relationships: [],
+          scaleSnapshots: [],
+          dividendEvents,
+        },
+        code,
+      );
     },
   };
 }

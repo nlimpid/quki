@@ -12,6 +12,7 @@ export const HK_CONNECT_WEIGHT_OBSERVATION_NOTE =
 export const HK_CONNECT_SINA_TURNOVER_METHOD = "新浪日K成交量×收盘价";
 
 export type FundProductType = "index" | "etf" | "feeder" | "ordinary_index_fund";
+/** Live column is ENUM('A','C','T'). Widen the column and this union together. */
 export type FundShareClass = "A" | "C" | "T";
 export type FundScaleNesting =
   | "not_a_fund"
@@ -36,7 +37,7 @@ export type FundProduct = {
   targetEtf: string | null;
   lineCode: string;
   inception: string | null;
-  /** Annual percent points. "0.50" means 0.50%. */
+  /** Annual percent points, up to four decimal places. "0.50" means 0.50%. */
   managementFeePct: string | null;
   custodyFeePct: string | null;
   salesServiceFeePct: string | null;
@@ -75,6 +76,7 @@ export type FundObservedWeight = {
   asOf: string;
   constituent: string;
   name: string;
+  /** Percent points, two to four decimal places. "11.83" means 11.83%. */
   weightPct: string;
   kind: "observed_weight_between_rebalances";
   status: "observed";
@@ -154,9 +156,18 @@ export type FundScaleSnapshot = {
   officialExchangeTurnover: false | null;
 };
 
+/** A scale row plus the product nesting, so feeder NAV is not added to its target ETF. */
+export type FundScaleReading = FundScaleSnapshot & {
+  scaleNesting: FundScaleNesting;
+  /** Feeder only. This snapshot's navYuan is already inside that ETF. */
+  targetEtf: string | null;
+};
+
 export type FundScalesResponse = {
   dataset: typeof HK_CONNECT_DATASET;
-  snapshots: FundScaleSnapshot[];
+  /** Feeder AUM is already inside the target ETF and must not be added to it. */
+  aumRule: string;
+  snapshots: FundScaleReading[];
 };
 
 export type FundDividendEvent = {
